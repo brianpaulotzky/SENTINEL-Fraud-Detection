@@ -15,9 +15,13 @@ if os.getenv("SENTINEL_SYNTHETIC")=="1":
     source="Synthetic classification smoke test"
 else:
     ds=fetch_openml(data_id=1597,as_frame=True)
-    frame=ds.data.sort_values("Time",kind="stable")
+    frame=ds.data.copy()
+    frame.columns=[str(c).strip().lower() for c in frame.columns]
+    if "time" not in frame.columns:
+        raise ValueError(f"Expected time feature; received {list(frame.columns)}")
+    frame=frame.sort_values("time",kind="stable")
     y=ds.target.loc[frame.index].astype(int).to_numpy()
-    X=frame.drop(columns=["Time"]).astype(float).to_numpy()
+    X=frame.drop(columns=["time"]).astype(float).to_numpy()
     source="OpenML 1597: anonymized European credit card transactions, 2013"
 n=len(y)
 a,b=int(n*.6),int(n*.8)
