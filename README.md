@@ -5,7 +5,7 @@
 Interactive dark-mode fraud operations prototype with synthetic transaction replay, shared-device network, risk filtering and mock case review. Demo risk scores are heuristics, not trained model predictions.
 
 ## Reproducible ML evaluation
-Public benchmark: [OpenML credit card fraud, dataset 1597](https://www.openml.org/d/1597). Sort by transaction time, exclude time from features, split chronologically 60/20/20. Compare logistic regression, random forest, Isolation Forest, XGBoost and LightGBM. Select thresholds by validation F1, report held-out average precision, ROC-AUC, precision, recall and confusion matrices. No test-set threshold tuning.
+Public benchmark: [OpenML credit card fraud, dataset 1597](https://www.openml.org/d/1597). The OpenML extract lacks transaction timestamps. Use a reproducible stratified random 60/20/20 split; temporal validation is not possible with this extract. Compare logistic regression, random forest, Isolation Forest, XGBoost and LightGBM. Select thresholds by validation F1, report held-out average precision, ROC-AUC, precision, recall and confusion matrices. No test-set threshold tuning.
 
 Run:
 ```sh
