@@ -9,7 +9,8 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.inspection import permutation_importance
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from xgboost import XGBClassifier
+from xgboost import XGBClassifier, DMatrix
+from sklearn.neural_network import MLPRegressor
 from lightgbm import LGBMClassifier
 
 if os.getenv("SENTINEL_SYNTHETIC")=="1":
@@ -30,13 +31,21 @@ b=a+len(yv)
 ratio=float((yt==0).sum()/max(1,(yt==1).sum()))
 models={"logistic":make_pipeline(StandardScaler(),LogisticRegression(class_weight="balanced",max_iter=1000)), "random_forest":RandomForestClassifier(n_estimators=100,max_depth=16,class_weight="balanced",random_state=42,n_jobs=2), "isolation_forest":IsolationForest(random_state=42,contamination=.02,n_jobs=2), "xgboost":XGBClassifier(n_estimators=150,max_depth=5,scale_pos_weight=ratio,random_state=42,n_jobs=2), "lightgbm":LGBMClassifier(n_estimators=150,scale_pos_weight=ratio,random_state=42,n_jobs=2,verbosity=-1)}
 out={"dataset":source,"split":"60/20/20 stratified random split; temporal validation unavailable","train_rows":a,"validation_rows":b-a,"test_rows":n-b,"test_prevalence":float(ye.mean()),"models":{}}
+models["autoencoder"]=MLPRegressor(hidden_layer_sizes=(16,6,16),max_iter=35,early_stopping=True,random_state=42)
 for name,model in models.items():
-    if name=="isolation_forest":
+    fit_start=time.perf_counter()
+    if name=="autoencoder":
+        scaler=StandardScaler().fit(Xtr[yt==0])
+        normal=scaler.transform(Xtr[yt==0])
+        model.fit(normal,normal)
+        score=lambda x:np.mean((scaler.transform(x)-model.predict(scaler.transform(x)))**2,axis=1)
+    elif name=="isolation_forest":
         model.fit(Xtr[yt==0])
         score=lambda x:-model.decision_function(x)
     else:
         model.fit(Xtr,yt)
         score=lambda x:model.predict_proba(x)[:,1]
+    fit_seconds=time.perf_counter()-fit_start
     vs=score(Xv)
     p,r,t=precision_recall_curve(yv,vs)
     threshold=float(t[np.argmax(2*p[:-1]*r[:-1]/np.maximum(p[:-1]+r[:-1],1e-12))])
@@ -51,6 +60,7 @@ for name,model in models.items():
         return [[float(x[i]),float(y[i])] for i in idx]
     pp,rr,_=precision_recall_curve(ye,scores)
     fp,tp,_=roc_curve(ye,scores)
+    entry["fit_seconds"]=fit_seconds
     entry["pr_curve"]=sampled_curve(rr,pp)
     entry["roc_curve"]=sampled_curve(fp,tp)
     entry["batch_ms_per_row"]=latency
@@ -77,11 +87,16 @@ for name,model in models.items():
     cost_cut=float(min(candidates,key=cost_at))
     tn,fp,fn,tp=confusion_matrix(ye,scores>=cost_cut,labels=[0,1]).ravel()
     entry["cost_policy"]={"threshold":cost_cut,"miss_cost":500,"false_alert_cost":10,"test_cost":int(500*fn+10*fp),"tn":int(tn),"fp":int(fp),"fn":int(fn),"tp":int(tp)}
-    if name!="isolation_forest":
+    if name not in ("isolation_forest","autoencoder"):
         entry["brier_uncalibrated"]=float(brier_score_loss(ye,scores))
         imp_idx=np.r_[np.flatnonzero(yv==1),np.random.default_rng(42).choice(np.flatnonzero(yv==0),size=min(5000,int((yv==0).sum())),replace=False)]
         imp=permutation_importance(model,Xv[imp_idx],yv[imp_idx],scoring="average_precision",n_repeats=2,random_state=42,n_jobs=1)
         labels=list(frame.drop(columns=["time"],errors="ignore").columns) if os.getenv("SENTINEL_SYNTHETIC")!="1" else ["feature_"+str(i) for i in range(X.shape[1])]
         entry["permutation_importance"]=[{"feature":labels[i],"ap_drop":float(imp.importances_mean[i])} for i in np.argsort(imp.importances_mean)[::-1][:10]]
+    if name=="xgboost":
+        idx=np.r_[np.flatnonzero(ye==1)[:10],np.flatnonzero(ye==0)[:20]]
+        contrib=model.get_booster().predict(DMatrix(Xte[idx]),pred_contribs=True)
+        for sample,row in zip(entry["sample_predictions"],contrib):
+            sample["shap"]={"base_log_odds":float(row[-1]),"contributions":[{"feature":labels[i],"log_odds":float(row[i])} for i in np.argsort(np.abs(row[:-1]))[::-1][:8]]}
 with open("metrics.json","w") as f: json.dump(out,f,indent=2)
 print(json.dumps(out,indent=2))
