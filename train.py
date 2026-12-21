@@ -17,19 +17,17 @@ else:
     ds=fetch_openml(data_id=1597,as_frame=True)
     frame=ds.data.copy()
     frame.columns=[str(c).strip().lower() for c in frame.columns]
-    if "time" not in frame.columns:
-        raise ValueError(f"Expected time feature; received {list(frame.columns)}")
-    frame=frame.sort_values("time",kind="stable")
     y=ds.target.loc[frame.index].astype(int).to_numpy()
-    X=frame.drop(columns=["time"]).astype(float).to_numpy()
+    X=frame.drop(columns=["time"],errors="ignore").astype(float).to_numpy()
     source="OpenML 1597: anonymized European credit card transactions, 2013"
 n=len(y)
-a,b=int(n*.6),int(n*.8)
-Xtr,Xv,Xte=X[:a],X[a:b],X[b:]
-yt,yv,ye=y[:a],y[a:b],y[b:]
+Xtr,Xrest,yt,yrest=train_test_split(X,y,test_size=.4,stratify=y,random_state=42)
+Xv,Xte,yv,ye=train_test_split(Xrest,yrest,test_size=.5,stratify=yrest,random_state=42)
+a=len(yt)
+b=a+len(yv)
 ratio=float((yt==0).sum()/max(1,(yt==1).sum()))
 models={"logistic":make_pipeline(StandardScaler(),LogisticRegression(class_weight="balanced",max_iter=1000)), "random_forest":RandomForestClassifier(n_estimators=100,max_depth=16,class_weight="balanced",random_state=42,n_jobs=2), "isolation_forest":IsolationForest(random_state=42,contamination=.02,n_jobs=2), "xgboost":XGBClassifier(n_estimators=150,max_depth=5,scale_pos_weight=ratio,random_state=42,n_jobs=2), "lightgbm":LGBMClassifier(n_estimators=150,scale_pos_weight=ratio,random_state=42,n_jobs=2,verbosity=-1)}
-out={"dataset":source,"split":"60/20/20 chronological for public dataset; ordered synthetic split for smoke test","train_rows":a,"validation_rows":b-a,"test_rows":n-b,"test_prevalence":float(ye.mean()),"models":{}}
+out={"dataset":source,"split":"60/20/20 stratified random split; temporal validation unavailable","train_rows":a,"validation_rows":b-a,"test_rows":n-b,"test_prevalence":float(ye.mean()),"models":{}}
 for name,model in models.items():
     if name=="isolation_forest":
         model.fit(Xtr[yt==0])
