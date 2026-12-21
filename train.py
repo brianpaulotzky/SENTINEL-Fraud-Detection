@@ -1,10 +1,11 @@
-import json, os
+import json, os, time
 import numpy as np
 from sklearn.datasets import fetch_openml, make_classification
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier, IsolationForest
-from sklearn.metrics import average_precision_score, roc_auc_score, precision_score, recall_score, precision_recall_curve, confusion_matrix
+from sklearn.metrics import average_precision_score, roc_auc_score, precision_score, recall_score, precision_recall_curve, confusion_matrix, roc_curve, brier_score_loss
+from sklearn.inspection import permutation_importance
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
@@ -37,8 +38,29 @@ for name,model in models.items():
         score=lambda x:model.predict_proba(x)[:,1]
     p,r,t=precision_recall_curve(yv,score(Xv))
     threshold=float(t[np.argmax(2*p[:-1]*r[:-1]/np.maximum(p[:-1]+r[:-1],1e-12))])
+    start=time.perf_counter()
     scores=score(Xte)
+    latency=(time.perf_counter()-start)*1000/len(Xte)
     pred=scores>=threshold
     out["models"][name]={"average_precision":round(average_precision_score(ye,scores),4),"roc_auc":round(roc_auc_score(ye,scores),4),"precision":round(precision_score(ye,pred,zero_division=0),4),"recall":round(recall_score(ye,pred),4),"validation_f1_threshold":threshold,"confusion_matrix":confusion_matrix(ye,pred,labels=[0,1]).tolist()}
+    entry=out["models"][name]
+    def sampled_curve(x,y):
+        idx=np.unique(np.linspace(0,len(x)-1,min(200,len(x))).astype(int))
+        return [[float(x[i]),float(y[i])] for i in idx]
+    pp,rr,_=precision_recall_curve(ye,scores)
+    fp,tp,_=roc_curve(ye,scores)
+    entry["pr_curve"]=sampled_curve(rr,pp)
+    entry["roc_curve"]=sampled_curve(fp,tp)
+    entry["batch_ms_per_row"]=latency
+    entry["threshold_scenarios"]=[]
+    for cutoff in np.unique(np.quantile(score(Xv),np.linspace(.8,.9999,80))):
+        tn,fp,fn,tp=confusion_matrix(ye,scores>=cutoff,labels=[0,1]).ravel()
+        entry["threshold_scenarios"].append({"threshold":float(cutoff),"tn":int(tn),"fp":int(fp),"fn":int(fn),"tp":int(tp)})
+    entry["sample_predictions"]=[{"score":float(scores[i]),"actual":int(ye[i]),"flagged":bool(pred[i])} for i in np.r_[np.flatnonzero(ye==1)[:10],np.flatnonzero(ye==0)[:20]]]
+    if name!="isolation_forest":
+        entry["brier_uncalibrated"]=float(brier_score_loss(ye,scores))
+        imp=permutation_importance(model,Xv,yv,scoring="average_precision",n_repeats=2,random_state=42,n_jobs=1)
+        labels=list(frame.drop(columns=["time"],errors="ignore").columns) if os.getenv("SENTINEL_SYNTHETIC")!="1" else ["feature_"+str(i) for i in range(X.shape[1])]
+        entry["permutation_importance"]=[{"feature":labels[i],"ap_drop":float(imp.importances_mean[i])} for i in np.argsort(imp.importances_mean)[::-1][:10]]
 with open("metrics.json","w") as f: json.dump(out,f,indent=2)
 print(json.dumps(out,indent=2))
