@@ -5,6 +5,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier, IsolationForest
 from sklearn.metrics import average_precision_score, roc_auc_score, precision_score, recall_score, precision_recall_curve, confusion_matrix, roc_curve, brier_score_loss
+from sklearn.isotonic import IsotonicRegression
 from sklearn.inspection import permutation_importance
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -36,7 +37,8 @@ for name,model in models.items():
     else:
         model.fit(Xtr,yt)
         score=lambda x:model.predict_proba(x)[:,1]
-    p,r,t=precision_recall_curve(yv,score(Xv))
+    vs=score(Xv)
+    p,r,t=precision_recall_curve(yv,vs)
     threshold=float(t[np.argmax(2*p[:-1]*r[:-1]/np.maximum(p[:-1]+r[:-1],1e-12))])
     start=time.perf_counter()
     scores=score(Xte)
@@ -53,13 +55,32 @@ for name,model in models.items():
     entry["roc_curve"]=sampled_curve(fp,tp)
     entry["batch_ms_per_row"]=latency
     entry["threshold_scenarios"]=[]
-    for cutoff in np.unique(np.quantile(score(Xv),np.linspace(.8,.9999,80))):
+    for cutoff in np.unique(np.quantile(vs,np.linspace(.8,.9999,80))):
         tn,fp,fn,tp=confusion_matrix(ye,scores>=cutoff,labels=[0,1]).ravel()
         entry["threshold_scenarios"].append({"threshold":float(cutoff),"tn":int(tn),"fp":int(fp),"fn":int(fn),"tp":int(tp)})
     entry["sample_predictions"]=[{"score":float(scores[i]),"actual":int(ye[i]),"flagged":bool(pred[i])} for i in np.r_[np.flatnonzero(ye==1)[:10],np.flatnonzero(ye==0)[:20]]]
+    cal_idx,policy_idx=train_test_split(np.arange(len(yv)),test_size=.5,stratify=yv,random_state=42)
+    calibrator=IsotonicRegression(out_of_bounds="clip").fit(vs[cal_idx],yv[cal_idx])
+    calibrated=calibrator.predict(scores)
+    entry["brier_calibrated"]=float(brier_score_loss(ye,calibrated))
+    entry["calibration_bins"]=[]
+    for lo in np.linspace(0,.9,10):
+        mask=(calibrated>=lo)&(calibrated<(lo+.1) if lo<.89 else calibrated<=1)
+        if mask.any():
+            entry["calibration_bins"].append({"predicted":float(calibrated[mask].mean()),"observed":float(ye[mask].mean()),"count":int(mask.sum())})
+    policy_scores=vs[policy_idx]
+    policy_y=yv[policy_idx]
+    candidates=np.r_[np.unique(np.quantile(policy_scores,np.linspace(0,1,201))),np.nextafter(policy_scores.max(),np.inf)]
+    def cost_at(cut):
+        tn,fp,fn,tp=confusion_matrix(policy_y,policy_scores>=cut,labels=[0,1]).ravel()
+        return 500*fn+10*fp
+    cost_cut=float(min(candidates,key=cost_at))
+    tn,fp,fn,tp=confusion_matrix(ye,scores>=cost_cut,labels=[0,1]).ravel()
+    entry["cost_policy"]={"threshold":cost_cut,"miss_cost":500,"false_alert_cost":10,"test_cost":int(500*fn+10*fp),"tn":int(tn),"fp":int(fp),"fn":int(fn),"tp":int(tp)}
     if name!="isolation_forest":
         entry["brier_uncalibrated"]=float(brier_score_loss(ye,scores))
-        imp=permutation_importance(model,Xv,yv,scoring="average_precision",n_repeats=2,random_state=42,n_jobs=1)
+        imp_idx=np.r_[np.flatnonzero(yv==1),np.random.default_rng(42).choice(np.flatnonzero(yv==0),size=min(5000,int((yv==0).sum())),replace=False)]
+        imp=permutation_importance(model,Xv[imp_idx],yv[imp_idx],scoring="average_precision",n_repeats=2,random_state=42,n_jobs=1)
         labels=list(frame.drop(columns=["time"],errors="ignore").columns) if os.getenv("SENTINEL_SYNTHETIC")!="1" else ["feature_"+str(i) for i in range(X.shape[1])]
         entry["permutation_importance"]=[{"feature":labels[i],"ap_drop":float(imp.importances_mean[i])} for i in np.argsort(imp.importances_mean)[::-1][:10]]
 with open("metrics.json","w") as f: json.dump(out,f,indent=2)
