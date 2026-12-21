@@ -20,6 +20,37 @@ jobs:
       - run: |
           mkdir site
           cp index.html metrics.json site/
+      - name: Browser smoke test
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python -m http.server 8765 --directory site &
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              page=browser.new_page(viewport={"width":390,"height":844})
+              errors=[]
+              page.on("pageerror",lambda error: errors.append(str(error)))
+              page.goto("http://127.0.0.1:8765/")
+              page.locator("#analysisModel").wait_for(timeout=30000)
+              assert page.locator("#prPlot polyline").count()==1
+              assert page.locator("#rocPlot polyline").count()==1
+              page.locator("#next").click()
+              assert "61" in page.locator("#kpis").inner_text()
+              page.locator("#rows tr").first.click()
+              page.locator("#review").click()
+              assert "Reviewed" in page.locator("#case").inner_text()
+              page.locator("#filter").select_option("70")
+              for option in page.locator("#analysisModel option").all():
+                  page.locator("#analysisModel").select_option(option.get_attribute("value"))
+                  assert page.locator("#examples tbody tr").count()>0
+              page.locator("#missCost").fill("1000")
+              assert "Estimated cost" in page.locator("#scenario").inner_text()
+              page.locator("#threshold").press("ArrowRight")
+              assert not errors, errors
+              browser.close()
+          PY
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
