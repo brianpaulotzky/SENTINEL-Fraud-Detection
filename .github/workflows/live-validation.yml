@@ -1,0 +1,41 @@
+name: Verify live portfolio dashboard
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/live-validation.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import time
+          with sync_playwright() as p:
+              b=p.chromium.launch()
+              for scheme in ['light','dark']:
+                  page=b.new_page(color_scheme=scheme,viewport={'width':390,'height':844})
+                  for attempt in range(6):
+                      try:
+                          response=page.goto('https://brianpaulotzky.github.io/SENTINEL-Fraud-Detection/?verify='+str(time.time()),wait_until='networkidle')
+                          assert response.ok
+                          assert page.locator('#portfolio-overview').is_visible()
+                          page.wait_for_selector('#portfolio-points circle',timeout=15000)
+                          count=page.locator('#portfolio-points circle').count()
+                          assert count>=30,count
+                          bg=page.locator('body').evaluate('(e)=>getComputedStyle(e).backgroundColor')
+                          import re
+                          rgb=list(map(int,re.findall(r'\d+',bg)))[:3]
+                          assert len(rgb)==3 and max(rgb)<100,bg
+                          print(scheme,count,bg)
+                          break
+                      except Exception:
+                          if attempt==5: raise
+                          time.sleep(20)
+                  page.close()
+              b.close()
+          PY
