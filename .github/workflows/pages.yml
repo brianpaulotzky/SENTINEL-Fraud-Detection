@@ -17,9 +17,17 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python train.py
+      - name: Generate observation sample
+        run: |
+          python - <<'PY'
+          import json
+          d=json.load(open('metrics.json'))
+          rows=d['models']['xgboost']['sample_predictions']
+          json.dump([[i,r['score'],'Actual fraud' if r['actual'] else 'Actual legitimate'] for i,r in enumerate(rows)],open('portfolio-sample.json','w'))
+          PY
       - run: |
           mkdir site
-          cp index.html metrics.json site/
+          cp index.html metrics.json portfolio-sample.json site/
       - name: Browser smoke test
         run: |
           pip install playwright
@@ -33,6 +41,7 @@ jobs:
               errors=[]
               page.on("pageerror",lambda error: errors.append(str(error)))
               page.goto("http://127.0.0.1:8765/")
+              page.wait_for_selector('#portfolio-points circle', timeout=60000)
               page.locator("#analysisModel").wait_for(timeout=30000)
               assert page.locator("#prPlot polyline").count()==1
               assert page.locator("#rocPlot polyline").count()==1
